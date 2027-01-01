@@ -15,9 +15,10 @@ Local simulated tests reported during development:
 
 These are local simulations, not official PLE benchmark results.
 
-## Development notebook
+## Kaggle notebook
 
-See [PLE_Autonomous_Agent_Development.ipynb](PLE_Autonomous_Agent_Development.ipynb) for environment inspection, starter comparison, static audit, compile checks, and gated official evaluation steps.
+- [PLE Autonomous Engineering Agent — Kaggle Build & Validation](kaggle/PLE_Autonomous_Engineering_Agent_Kaggle.ipynb): clones/locates the official starter, creates an isolated candidate, inspects the TaskBridge/MCP contract, runs static Python checks, records a SHA-256 manifest, and provides gated official validation commands.
+- [Development release audit](PLE_Autonomous_Agent_Development.ipynb): audits an existing Kaggle project directory and checks release prerequisites.
 
 ## Expected release contents
 
