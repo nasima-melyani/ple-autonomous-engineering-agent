@@ -153,7 +153,7 @@ ENGINEERING_TOOLS = [
     tool("engineering_calculate",
          "Evaluate a registered engineering equation with explicit unit-tagged inputs. This is not a design-code check.",
          formula="string", inputs="object"),
-    tool("engineering_convert",
+    tool("engineering_units",
          "Convert between compatible units in the engineering unit registry.",
          value="number", from_unit="string", to_unit="string"),
     tool("engineering_verify",
@@ -262,7 +262,7 @@ async def run_tool(session, fn, mcp_manager=None):
       )
     if name == "engineering_calculate":
       return json.dumps(engineering_core.calculate(args["formula"], args["inputs"]), indent=2)
-    if name == "engineering_convert":
+    if name == "engineering_units":
       return json.dumps(engineering_core.convert(args["value"], args["from_unit"], args["to_unit"]), indent=2)
     if name == "engineering_verify":
       return json.dumps(engineering_core.verify(
