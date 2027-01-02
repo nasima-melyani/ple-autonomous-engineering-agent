@@ -34,6 +34,8 @@ import re
 
 import openai
 import taskbridge
+import engineering_core
+from mcp.manager import MCPManager
 
 MODEL = os.environ["MODEL_NAME"]
 # The model's highest reasoning level: max for Claude, GLM, GPT-6 and
@@ -147,6 +149,27 @@ TOOLS = [
 ]
 READ_ONLY = TOOLS[:2]
 
+ENGINEERING_TOOLS = [
+    tool("engineering_calculate",
+         "Evaluate a registered engineering equation with explicit unit-tagged inputs. This is not a design-code check.",
+         formula="string", inputs="object"),
+    tool("engineering_convert",
+         "Convert between compatible units in the engineering unit registry.",
+         value="number", from_unit="string", to_unit="string"),
+    tool("engineering_verify",
+         "Independently recompute a registered equation and compare it with an expected SI result.",
+         formula="string", inputs="object", expected="number", tolerance="number"),
+]
+ENGINEERING_VERIFY_TOOLS = [ENGINEERING_TOOLS[2]]
+MCP_TOOLS = [
+    tool("mcp_find",
+         "Search tools advertised by MCP servers attached to this PLE task.",
+         query="string"),
+    tool("mcp_call",
+         "Call a tool advertised by the selected task MCP server. Never invent server or tool names.",
+         server_name="string", tool_name="string", arguments="object"),
+]
+
 
 def clip(text):
   """Truncates `text` in the middle if it exceeds `RESULT_CHARS` characters.
@@ -198,7 +221,7 @@ def marked(messages):
   return out
 
 
-async def run_tool(session, fn):
+async def run_tool(session, fn, mcp_manager=None):
   """Executes a single tool call in the task container and returns its output.
 
   Rewrites `fn["arguments"]` as canonical JSON (or `"{}"` if invalid) so the
@@ -237,9 +260,25 @@ async def run_tool(session, fn):
           f"wrote {await session.write_file(args['path'], args['content'])}"
           f" bytes to {args['path']}"
       )
+    if name == "engineering_calculate":
+      return json.dumps(engineering_core.calculate(args["formula"], args["inputs"]), indent=2)
+    if name == "engineering_convert":
+      return json.dumps(engineering_core.convert(args["value"], args["from_unit"], args["to_unit"]), indent=2)
+    if name == "engineering_verify":
+      return json.dumps(engineering_core.verify(
+          args["formula"], args["inputs"], args["expected"], args["tolerance"]
+      ), indent=2)
+    if name == "mcp_find":
+      if mcp_manager is None:
+        return "error: MCP manager is unavailable"
+      return clip(json.dumps(await mcp_manager.find(args["query"]), indent=2))
+    if name == "mcp_call":
+      if mcp_manager is None:
+        return "error: MCP manager is unavailable"
+      result = await mcp_manager.call(args["server_name"], args["tool_name"], args["arguments"])
+      return clip(json.dumps(result, indent=2, default=str))
     return f"error: there is no tool named {name}"
-  # ValueError: content with an unpaired surrogate
-  except (taskbridge.TaskError, KeyError, ValueError) as exc:
+  except (taskbridge.TaskError, taskbridge.MCPError, KeyError, ValueError, TypeError, OSError) as exc:
     return f"error: {type(exc).__name__}: {exc}"
 
 
@@ -327,7 +366,7 @@ def conversation(system, session, prompt):
   ]
 
 
-async def agent(session, messages, tools, until, final=False):
+async def agent(session, messages, tools, until, final=False, mcp_manager=None):
   """Runs the tool-calling loop on `messages` until the model answers.
 
   Prompts the model to wrap up immediately once fewer than `until` seconds
@@ -424,7 +463,7 @@ async def agent(session, messages, tools, until, final=False):
       await session.log(
           f"{call['function']['name']} {call['function']['arguments'][:200]}"
       )
-      content = await run_tool(session, call["function"])
+      content = await run_tool(session, call["function"], mcp_manager)
       messages.append(
           {"role": "tool", "tool_call_id": call["id"], "content": content}
       )
@@ -471,6 +510,7 @@ async def solve(session):
     return left is None or left - wrap_up >= MIN_STEP_SEC
 
   task = session.instruction
+  mcp_manager = MCPManager(session)
   plan = await agent(
       session,
       conversation(PLANNER, session, task),
@@ -479,7 +519,11 @@ async def solve(session):
   )
   await session.log(f"plan: {plan[:1000]}")
   work = conversation(WORKER, session, f"{task}\n\n## Plan\n{plan}")
-  summary = await agent(session, work, TOOLS, until(CHECK_SHARE), final=True)
+  worker_tools = TOOLS + ENGINEERING_TOOLS + MCP_TOOLS
+  summary = await agent(
+      session, work, worker_tools, until(CHECK_SHARE),
+      final=True, mcp_manager=mcp_manager,
+  )
   for _ in range(MAX_FIX_ROUNDS):
     if not time_for(until(CHECK_SHARE / 2)):
       break
@@ -490,7 +534,7 @@ async def solve(session):
     verdict = await agent(
         session,
         conversation(VERIFIER, session, review),
-        READ_ONLY,
+        READ_ONLY + ENGINEERING_VERIFY_TOOLS,
         until(CHECK_SHARE / 2),
     )
     await session.log(f"verifier: {verdict[:1000]}")
@@ -509,7 +553,10 @@ async def solve(session):
         ),
     })
     summary = (
-        await agent(session, work, TOOLS, WRAP_UP_SEC, final=True) or summary
+        await agent(
+            session, work, worker_tools, WRAP_UP_SEC, final=True,
+            mcp_manager=mcp_manager,
+        ) or summary
     )
   return summary or session.final_message
 
